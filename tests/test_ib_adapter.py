@@ -23,7 +23,12 @@ sys.modules["ib_insync"] = mock_ib_insync
 
 # 重新导入被测模块，确保使用上面的 mock ib_insync
 sys.modules.pop("live_trader.adapters.ib_broker", None)
-from live_trader.adapters.ib_broker import IBBrokerAdapter, IBOrderProxy
+from live_trader.adapters.ib_broker import (
+    IBBrokerAdapter,
+    IBOrderProxy,
+    _IB_SYNC_QUERY_MAX_ATTEMPTS,
+    _IB_SYNC_QUERY_TIMEOUT_SECONDS,
+)
 from live_trader.data_bridge.data_warm import SchedulePlanner
 from data_providers.ibkr_provider import IbkrDataProvider
 
@@ -1531,9 +1536,11 @@ def test_ib_get_position_refreshes_stale_wrapper_cache_from_counter():
 def test_ib_get_position_query_failure_is_not_silent_empty_position():
     """断线/超时必须暴露未知持仓，不能伪装为空仓并放行后续交易。"""
     ib = DummyIBForPositions(cash_usd=10000.0, positions=[])
+    calls = {"n": 0}
 
     def _raise_timeout():
-        assert ib.RequestTimeout == pytest.approx(3.0)
+        calls["n"] += 1
+        assert ib.RequestTimeout == pytest.approx(_IB_SYNC_QUERY_TIMEOUT_SECONDS)
         raise TimeoutError("position request timeout")
 
     ib.reqPositions = _raise_timeout
@@ -1542,9 +1549,72 @@ def test_ib_get_position_query_failure_is_not_silent_empty_position():
     with pytest.raises(RuntimeError, match="IB live position query failed"):
         broker.get_position(SimpleNamespace(_name="EWJ.SMART"))
 
+    assert calls["n"] == _IB_SYNC_QUERY_MAX_ATTEMPTS
     assert broker._last_position_snapshot_fetch_failed is True
     assert "position request timeout" in str(broker._last_position_snapshot_fetch_error)
     assert ib.RequestTimeout == 0
+
+
+def test_ib_bounded_sync_query_retries_timeout_then_succeeds():
+    """开盘快照超时后必须继续重试，成功结果仍要交给策略。"""
+    ib_positions = [
+        SimpleNamespace(
+            contract=SimpleNamespace(symbol="EWJ", secType="STK", localSymbol="EWJ"),
+            position=140,
+            avgCost=92.01,
+        )
+    ]
+    ib = DummyIBForPositions(cash_usd=10000.0, positions=ib_positions)
+    calls = {"n": 0}
+
+    def _flaky_req_positions():
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise TimeoutError("IB.reqPositionsAsync timed out after 15.00s")
+        return ib_positions
+
+    ib.reqPositions = _flaky_req_positions
+    broker = IBBrokerAdapter(context=types.SimpleNamespace(ib_instance=ib))
+
+    pos = broker.get_position(SimpleNamespace(_name="EWJ.SMART"))
+
+    assert calls["n"] == 3
+    assert pos.size == pytest.approx(140)
+    assert broker._last_position_snapshot_fetch_failed is False
+
+
+def test_ib_bounded_sync_query_stops_when_live_budget_exhausted():
+    """本轮预算耗尽后不得再发起 IB 快照查询。"""
+    ib = DummyIBForPositions(cash_usd=10000.0, positions=[])
+    broker = IBBrokerAdapter(context=types.SimpleNamespace(ib_instance=ib))
+    broker._live_run_deadline_monotonic = time.monotonic() - 1.0
+    broker._live_run_budget_seconds = 600.0
+
+    with pytest.raises(TimeoutError, match="budget exhausted"):
+        broker._bounded_sync_query("reqPositions")
+
+    assert ib.req_position_calls == 0
+
+
+def test_ib_bounded_sync_query_stops_retry_when_budget_expires():
+    """查询超时后若本轮预算已尽，不得再发起下一次快照。"""
+    ib = DummyIBForPositions(cash_usd=10000.0, positions=[])
+    broker = IBBrokerAdapter(context=types.SimpleNamespace(ib_instance=ib))
+    broker._live_run_deadline_monotonic = time.monotonic() + 600.0
+    broker._live_run_budget_seconds = 600.0
+    calls = {"n": 0}
+
+    def _raise_timeout_and_expire_budget():
+        calls["n"] += 1
+        broker._live_run_deadline_monotonic = time.monotonic() - 1.0
+        raise TimeoutError("IB.reqPositionsAsync timed out after 15.00s")
+
+    ib.reqPositions = _raise_timeout_and_expire_budget
+
+    with pytest.raises(TimeoutError, match="timed out"):
+        broker._bounded_sync_query("reqPositions")
+
+    assert calls["n"] == 1
 
 
 def test_ib_configured_account_rejects_unscoped_position_snapshot(monkeypatch):

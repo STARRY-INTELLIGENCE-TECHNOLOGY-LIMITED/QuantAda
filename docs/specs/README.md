@@ -35,3 +35,4 @@
 6. 优化器运行期日志: `workflows/optimizer_runtime.md`
 7. 专业研报生成: `workflows/professional_research_report.md`
 8. 回测 MCP Server: `contracts/mcp_backtest_server.md`
+9. 全市场估值温度计（股市/债市温度与温度仓位插值）: `contracts/market_temperature.md`

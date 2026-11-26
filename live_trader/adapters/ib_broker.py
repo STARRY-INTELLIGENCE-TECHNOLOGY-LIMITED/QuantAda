@@ -32,7 +32,7 @@ from common.live_process_supervisor import (
     is_live_worker_restart,
     report_live_worker_state,
 )
-from common.live_execution_budget import live_run_seconds_remaining
+from common.live_execution_budget import live_run_seconds_remaining, sleep_with_live_run_budget
 from common.live_runtime import runtime_print
 from common.live_schedule import LiveScheduleRunner
 from common.log import coerce_dt
@@ -45,7 +45,11 @@ from .base_broker import BaseLiveBroker, BaseOrderProxy
 
 
 _IB_SDK_HEALTH_DEADLINE_SECONDS = 180.0
-_IB_SYNC_QUERY_TIMEOUT_SECONDS = 3.0
+# 单次 IB 快照查询超时；必须明显短于本轮 live run 预算，跨机 Gateway 3 秒经常误杀开盘查询。
+_IB_SYNC_QUERY_TIMEOUT_SECONDS = 15.0
+# 超时后在当前 run 预算内继续重试；发单路径不得复用该次数。
+_IB_SYNC_QUERY_MAX_ATTEMPTS = 20
+_IB_SYNC_QUERY_RETRY_SLEEP_SECONDS = 1.0
 
 
 def _require_ib_sdk():
@@ -299,13 +303,30 @@ def _extract_contract_multiplier(value) -> float:
     return 1.0
 
 
+def _is_retryable_ib_query_error(exc):
+    """判断 IB 快照查询异常是否可在当前 run 预算内重试。"""
+    text = str(exc or '').lower()
+    if 'budget exhausted' in text:
+        return False
+    if isinstance(exc, TimeoutError):
+        return True
+    asyncio_timeout = getattr(asyncio, 'TimeoutError', None)
+    if (
+        asyncio_timeout is not None
+        and asyncio_timeout is not TimeoutError
+        and isinstance(exc, asyncio_timeout)
+    ):
+        return True
+    return 'timed out' in text or 'timeout' in text
+
+
 def _call_on_owner_loop(
     method,
     method_label: str,
     event_loop,
     args=(),
     kwargs=None,
-    timeout: float = 3.0,
+    timeout: float = _IB_SYNC_QUERY_TIMEOUT_SECONDS,
     await_result: bool = False,
 ):
     """在 IB 所属事件循环中调用一个同步或异步方法。"""
@@ -317,7 +338,7 @@ def _call_on_owner_loop(
     try:
         wait_timeout = max(0.01, float(timeout))
     except (TypeError, ValueError, OverflowError):
-        wait_timeout = 3.0
+        wait_timeout = _IB_SYNC_QUERY_TIMEOUT_SECONDS
 
     result_future = concurrent.futures.Future()
     task_holder = {}
@@ -376,7 +397,7 @@ def call_async_on_owner_loop(
     event_loop,
     args=(),
     kwargs=None,
-    timeout: float = 3.0,
+    timeout: float = _IB_SYNC_QUERY_TIMEOUT_SECONDS,
 ):
     """在 IB 所属事件循环中调用异步接口，兼容协程和同步返回值。"""
     method_label = f'IB.{method_name}Async'
@@ -400,7 +421,7 @@ def call_sync_on_owner_loop(
     event_loop,
     args=(),
     kwargs=None,
-    timeout: float = 3.0,
+    timeout: float = _IB_SYNC_QUERY_TIMEOUT_SECONDS,
 ):
     """在 IB 所属事件循环中调用没有 Async 变体的同步接口。"""
     method_label = f'IB.{method_name}'
@@ -1315,7 +1336,7 @@ class IBBrokerAdapter(BaseLiveBroker):
         return [item for item, account in paired if account == scoped_account]
 
     def _bounded_sync_query(self, method_name: str, *args, **kwargs):
-        """在当前 run 预算内执行一次有界的阻塞式 ib_insync 快照请求。"""
+        """在当前 run 预算内执行有界的阻塞式 ib_insync 快照请求；超时则重试。"""
         if self._in_async_task():
             raise RuntimeError(f"{method_name} is unavailable inside an active async task")
 
@@ -1323,59 +1344,87 @@ class IBBrokerAdapter(BaseLiveBroker):
         if not callable(method):
             raise RuntimeError(f"IB.{method_name} is unavailable")
 
-        remaining = (
-            math.inf
-            if getattr(self, '_ib_connection_probe', False)
-            else live_run_seconds_remaining(self)
-        )
-        if remaining <= 0:
-            raise TimeoutError("live run execution budget exhausted")
-        timeout = min(_IB_SYNC_QUERY_TIMEOUT_SECONDS, remaining)
+        def _run_once(timeout):
+            # IB 事件循环由 launcher 线程拥有，调度 strategy run 在 worker 线程执行；工作线程不可直接调用 ib_insync 同步方法。
+            # 必须使用 owner loop 上的对应 async API。
+            # 沿用当前 run 的有界预算等待结果。
+            owner_thread_id = self._ib_event_loop_thread_id
+            event_loop = self._ib_event_loop
+            current_thread_id = threading.get_ident()
+            if (
+                owner_thread_id is not None
+                and current_thread_id != owner_thread_id
+                and event_loop is None
+            ):
+                raise RuntimeError(
+                    f"IB event loop is unavailable; cannot run {method_name} from worker"
+                )
+            if (
+                event_loop is not None
+                and owner_thread_id is not None
+                and current_thread_id != owner_thread_id
+            ):
+                if event_loop.is_closed():
+                    raise RuntimeError(f"IB event loop is closed; cannot run {method_name}")
 
-        # IB 事件循环由 launcher 线程拥有，调度 strategy run 在 worker 线程执行；工作线程不可直接调用 ib_insync 同步方法。
-        # 必须使用 owner loop 上的对应 async API。
-        # 沿用当前 run 的有界预算等待结果。
-        owner_thread_id = self._ib_event_loop_thread_id
-        event_loop = self._ib_event_loop
-        current_thread_id = threading.get_ident()
-        if (
-            owner_thread_id is not None
-            and current_thread_id != owner_thread_id
-            and event_loop is None
-        ):
-            raise RuntimeError(
-                f"IB event loop is unavailable; cannot run {method_name} from worker"
+                return call_async_on_owner_loop(
+                    self.ib,
+                    method_name,
+                    event_loop,
+                    args=args,
+                    kwargs=kwargs,
+                    timeout=timeout,
+                )
+
+            had_timeout_attr = hasattr(self.ib, 'RequestTimeout')
+            previous_timeout = getattr(self.ib, 'RequestTimeout', None)
+            try:
+                self.ib.RequestTimeout = timeout
+                return method(*args, **kwargs)
+            finally:
+                if had_timeout_attr:
+                    self.ib.RequestTimeout = previous_timeout
+                else:
+                    try:
+                        delattr(self.ib, 'RequestTimeout')
+                    except AttributeError:
+                        pass
+
+        last_error = None
+        for attempt in range(1, _IB_SYNC_QUERY_MAX_ATTEMPTS + 1):
+            remaining = (
+                math.inf
+                if getattr(self, '_ib_connection_probe', False)
+                else live_run_seconds_remaining(self)
             )
-        if (
-            event_loop is not None
-            and owner_thread_id is not None
-            and current_thread_id != owner_thread_id
-        ):
-            if event_loop.is_closed():
-                raise RuntimeError(f"IB event loop is closed; cannot run {method_name}")
+            if remaining <= 0:
+                if last_error is not None:
+                    raise last_error
+                raise TimeoutError("live run execution budget exhausted")
+            timeout = min(_IB_SYNC_QUERY_TIMEOUT_SECONDS, remaining)
+            try:
+                return _run_once(timeout)
+            except Exception as exc:
+                if not _is_retryable_ib_query_error(exc):
+                    raise
+                last_error = exc
+                remaining_after = (
+                    math.inf
+                    if getattr(self, '_ib_connection_probe', False)
+                    else live_run_seconds_remaining(self)
+                )
+                if attempt >= _IB_SYNC_QUERY_MAX_ATTEMPTS or remaining_after <= 0:
+                    raise
+                runtime_print(
+                    f"[IB] {method_name} timed out after {timeout:.2f}s; "
+                    f"retry {attempt}/{_IB_SYNC_QUERY_MAX_ATTEMPTS}: {exc}"
+                )
+                if math.isfinite(remaining_after):
+                    sleep_with_live_run_budget(self, _IB_SYNC_QUERY_RETRY_SLEEP_SECONDS)
 
-            return call_async_on_owner_loop(
-                self.ib,
-                method_name,
-                event_loop,
-                args=args,
-                kwargs=kwargs,
-                timeout=timeout,
-            )
-
-        had_timeout_attr = hasattr(self.ib, 'RequestTimeout')
-        previous_timeout = getattr(self.ib, 'RequestTimeout', None)
-        try:
-            self.ib.RequestTimeout = timeout
-            return method(*args, **kwargs)
-        finally:
-            if had_timeout_attr:
-                self.ib.RequestTimeout = previous_timeout
-            else:
-                try:
-                    delattr(self.ib, 'RequestTimeout')
-                except AttributeError:
-                    pass
+        if last_error is not None:
+            raise last_error
+        raise TimeoutError("live run execution budget exhausted")
 
     def _call_ib_sync(self, method_name: str, *args, timeout=None, **kwargs):
         """调用 IB 同步接口；worker 线程统一把 socket 操作投递到 owner loop。"""
