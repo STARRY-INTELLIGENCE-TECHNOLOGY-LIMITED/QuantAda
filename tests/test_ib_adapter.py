@@ -1287,6 +1287,38 @@ def test_ib_get_current_price_no_provider_price_alarms_and_blocks(monkeypatch):
     assert calls, "无有效价格时应触发报警。"
 
 
+def test_ib_get_current_price_uses_rebased_bar_when_quotes_and_provider_fail(monkeypatch):
+    """IB 无盘口、Provider 快照也失败时，用 DataFeed 已 rebase 的收盘价继续持仓估值。"""
+    import live_trader.adapters.ib_broker as ib_module
+
+    class DummyProvider:
+        def get_data(self, *args, **kwargs):
+            return pd.DataFrame()
+
+    class DummyDataManager:
+        def __init__(self):
+            self.providers = [DummyProvider()]
+
+    calls = []
+
+    def _capture_alarm(self, content, level="INFO"):
+        calls.append((content, level))
+
+    monkeypatch.setattr(ib_module, "DataManager", DummyDataManager)
+    monkeypatch.setattr(ib_module.AlarmManager, "push_text", _capture_alarm, raising=False)
+
+    context = types.SimpleNamespace(ib_instance=DummyIBForCash(cash_usd=0.0))
+    broker = IBBrokerAdapter(context=context)
+    broker._tickers = {"INDA.BATS": DummyTicker(float("nan"))}
+
+    data = SimpleNamespace(_name="INDA.BATS", close=[52.77])
+    price = broker.get_current_price(data)
+
+    assert price == pytest.approx(52.77)
+    assert calls == [], "已有 rebase 收盘价时不应再发无价阻断告警。"
+    assert broker.get_position_market_value(data, 1682, price=price) == pytest.approx(1682 * 52.77)
+
+
 def test_ib_get_current_price_switches_to_delayed_quote_when_realtime_missing():
     """
     行情自愈回归:

@@ -2730,8 +2730,17 @@ class IBBrokerAdapter(BaseLiveBroker):
                         )
                         price = fallback_price
                     else:
-                        self._alarm_no_price(symbol, tried_sources)
-                        price = 0.0
+                        # 不可用时继续持仓估值，避免整轮调仓被 0 价打断。
+                        feed_price = self._price_from_rebased_bar(data)
+                        if feed_price > 0:
+                            self._runtime_log(
+                                f"[IB Warning] No valid price (Market/Close/Last) for {symbol}. "
+                                f"Using rebased bar close: {feed_price}"
+                            )
+                            price = feed_price
+                        else:
+                            self._alarm_no_price(symbol, tried_sources)
+                            price = 0.0
 
             try:
                 price = float(price)
@@ -2751,6 +2760,22 @@ class IBBrokerAdapter(BaseLiveBroker):
         except Exception:
             pass
         return {}
+
+    @staticmethod
+    def _price_from_rebased_bar(data) -> float:
+        """读取当前 DataFeed 已 rebase 的最新收盘价，供无盘口时继续估值。"""
+        close = getattr(data, 'close', None)
+        if close is None:
+            return 0.0
+        try:
+            raw = close[0]
+        except (TypeError, IndexError, KeyError):
+            raw = close
+        try:
+            price = float(raw)
+        except (TypeError, ValueError, OverflowError):
+            return 0.0
+        return price if math.isfinite(price) and price > 0 else 0.0
 
     @staticmethod
     def _extract_last_price(df: pd.DataFrame) -> float:
