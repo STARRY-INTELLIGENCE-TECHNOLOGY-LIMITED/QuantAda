@@ -3,7 +3,7 @@ import math
 import os
 import sys
 import threading
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_UP
 from types import SimpleNamespace
 
 import pandas as pd
@@ -398,6 +398,69 @@ class GmBrokerAdapter(BaseLiveBroker):
         if isinstance(value, dict):
             return value.get(field, default)
         return getattr(value, field, default)
+
+    @staticmethod
+    def _cn_live_price_tick(symbol):
+        """国内股票最小价位 0.01，基金/ETF 为 0.001。按代码前缀区分股票与基金/ETF；可转债等未单独处理。"""
+        code = str(symbol or '').split('.')[-1]
+        if code.startswith(('5', '15', '16', '18')):
+            return Decimal('0.001')
+        return Decimal('0.01')
+
+    @staticmethod
+    def _align_price_to_tick(price, tick, rounding):
+        """按最小价位对齐保护价；rounding 为 ROUND_DOWN 或 ROUND_UP。"""
+        try:
+            value = Decimal(str(price))
+            step = Decimal(str(tick))
+        except (InvalidOperation, TypeError, ValueError):
+            return 0.0
+        if value <= 0 or step <= 0:
+            return 0.0
+        aligned = (value / step).to_integral_value(rounding=rounding) * step
+        return float(aligned)
+
+    @staticmethod
+    def _floor_price_to_tick(price, tick):
+        """将保护价向下对齐到最小价位，避免四舍五入又回到最新价。"""
+        return GmBrokerAdapter._align_price_to_tick(price, tick, ROUND_DOWN)
+
+    @staticmethod
+    def _ceil_price_to_tick(price, tick):
+        """将保护价向上对齐到最小价位，避免四舍五入后仍落在最新价档。"""
+        return GmBrokerAdapter._align_price_to_tick(price, tick, ROUND_UP)
+
+    @staticmethod
+    def _offset_price_by_ticks(price, tick, steps):
+        """按最小价位平移档位；steps 为负则向下。结果<=0 时返回 0。"""
+        aligned = GmBrokerAdapter._floor_price_to_tick(price, tick)
+        if aligned <= 0:
+            return 0.0
+        try:
+            step = Decimal(str(tick))
+            value = Decimal(str(aligned)) + (step * Decimal(int(steps)))
+        except (InvalidOperation, TypeError, ValueError):
+            return 0.0
+        if value <= 0:
+            return 0.0
+        return float(value)
+
+    def _best_quote_price(self, symbol, field):
+        """读取当前盘口第一档买一/卖一；没有有效报价时返回 0。"""
+        ticks = current(symbols=symbol) or []
+        tick = ticks[0] if ticks else None
+        quotes = self._object_field(tick, 'quotes', []) if tick is not None else []
+        if isinstance(quotes, dict):
+            quotes = [quotes]
+        for quote in quotes or []:
+            raw = self._object_field(quote, field, 0.0)
+            try:
+                value = float(raw)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(value) and value > 0:
+                return value
+        return 0.0
 
     def _ensure_single_live_account(self):
         """GM 会话意外暴露多个账户时安全失败。"""
@@ -868,9 +931,8 @@ class GmBrokerAdapter(BaseLiveBroker):
         # 微调后伪装成限价单，避免买一/卖一偏离最新价时订单长时间留在柜台。
         # GM 的 order_volume() 中，国内市场市价单的 price 是保护价，不会把订单
         # 变回限价单；该保护价同时也是柜台可能冻结资金的上限估算。
-        # 实盘 SELL 使用市价单：清仓是调仓的前置动作，按最新成交价微调后的
-        # 限价单在 ETF 的最小价位单位内往往仍等于最新价，若买一价更低就会
-        # 留在柜台等待，直接挤占本轮有限的终态确认窗口。
+        # 实盘 SELL 的保护价是成交下限：必须不高于买一并向下按滑点/最小价位取整。
+        # 若把最新价原样传入，买一更低时会像限价单一样挂住，挤占本轮终态窗口。
 
         if self.is_live:
             slippage = self._slippage_override if self._slippage_override is not None else self._DEFAULT_LIVE_SLIPPAGE
@@ -898,50 +960,88 @@ class GmBrokerAdapter(BaseLiveBroker):
                     )
                     return None
 
-                # 国内市场市价 BUY 的 price 是保护价，至少覆盖当前最优卖价。
-                # 仅使用最新成交价上浮极小滑点仍可能低于卖一，等价于把市价单
-                # 人为限制成难以成交的委托。行情查询失败时退回带滑点的最新价，
+                # 国内市场市价 BUY 的 price 是保护价，至少覆盖当前最优卖价，
+                # 并按最小价位向上取整。仅使用最新成交价上浮极小滑点仍可能低于卖一，
+                # 或被柜台按档位收到最新价。行情查询失败时退回带滑点的最新价再对齐，
                 # 不因一次盘口短暂缺失而放弃本次已通过价格检查的买单。
+                tick = self._cn_live_price_tick(getattr(data, '_name', ''))
                 protection_price = base_price * (1.0 + slippage)
+                ask_price = 0.0
                 try:
-                    ticks = current(symbols=data._name) or []
-                    tick = ticks[0] if ticks else None
-                    quotes = self._object_field(tick, 'quotes', []) if tick is not None else []
-                    if isinstance(quotes, dict):
-                        quotes = [quotes]
-                    for quote in quotes or []:
-                        ask_price = self._object_field(quote, 'ask_p', 0.0)
-                        try:
-                            ask_price = float(ask_price)
-                        except (TypeError, ValueError, OverflowError):
-                            continue
-                        if math.isfinite(ask_price) and ask_price > 0:
-                            protection_price = max(
-                                protection_price,
-                                ask_price * (1.0 + slippage),
-                            )
-                            break
+                    ask_price = self._best_quote_price(data._name, 'ask_p')
+                    if ask_price > 0:
+                        protection_price = max(
+                            protection_price,
+                            ask_price * (1.0 + slippage),
+                        )
                 except Exception:
                     # get_current_price 已经成功提供了基准价；盘口快照失败时
                     # 使用该基准价保护，不把可恢复的报价问题升级为拒绝下单。
                     pass
 
-                freeze_price = float(round(protection_price, 4))
+                freeze_price = self._ceil_price_to_tick(protection_price, tick)
+                if ask_price <= 0:
+                    last_on_tick = self._floor_price_to_tick(base_price, tick)
+                    if last_on_tick > 0 and freeze_price <= last_on_tick:
+                        # 无卖一时即使滑点为 0，也不能把最新价原样当作买入保护上限。
+                        freeze_price = self._offset_price_by_ticks(last_on_tick, tick, 1)
+                if freeze_price <= 0:
+                    self._last_order_target_skip_reason = 'invalid_buy_price'
+                    self._runtime_log(
+                        f"[GmBroker 警告] BUY {data._name} 保护价上调后无效："
+                        f"price={price!r}，跳过发单。"
+                    )
+                    return None
                 actual_price = freeze_price
                 order_type = OrderType_Market
             else:
-                # --- 实盘卖出逻辑（市价）---
-                # GM 的 order_volume() 中 price 对市价单表示保护限价，不是把
-                # 委托改成限价单。使用本次实时行情作为卖出保护价，既满足
-                # 柜台协议，也不会把卖单固定在上一次的限价逻辑上。
+                # --- 实盘卖出逻辑（市价 + 买一保护下限）---
+                # GM 市价 SELL 的 price 是保护下限，不是限价。必须覆盖买一并向下
+                # 留出滑点/最小价位；最新价高于买一时，原样传入会把市价单卡在盘口。
                 try:
-                    actual_price = float(price)
+                    base_price = float(price)
                 except (TypeError, ValueError, OverflowError):
-                    actual_price = 0.0
-                if not math.isfinite(actual_price) or actual_price <= 0:
+                    base_price = 0.0
+                if not math.isfinite(base_price) or base_price <= 0:
+                    self._last_order_target_skip_reason = 'invalid_sell_price'
                     self._runtime_log(
                         f"[GmBroker 警告] 国内市价 SELL 缺少有效保护价："
                         f"{data._name} price={price!r}，跳过发单。"
+                    )
+                    return None
+
+                protection_price = base_price * (1.0 - slippage)
+                bid_price = 0.0
+                try:
+                    bid_price = self._best_quote_price(data._name, 'bid_p')
+                    if bid_price > 0:
+                        protection_price = min(
+                            protection_price,
+                            bid_price * (1.0 - slippage),
+                        )
+                except Exception:
+                    # 基准价已通过检查；盘口缺失时用最新价向下缓冲，仍提交市价单。
+                    pass
+
+                tick = self._cn_live_price_tick(getattr(data, '_name', ''))
+                actual_price = self._floor_price_to_tick(protection_price, tick)
+                if bid_price <= 0:
+                    last_on_tick = self._floor_price_to_tick(base_price, tick)
+                    if last_on_tick > 0 and actual_price >= last_on_tick:
+                        # 无买一时即使滑点为 0，也不能把最新价原样当作卖出保护下限。
+                        actual_price = self._offset_price_by_ticks(last_on_tick, tick, -1)
+                if actual_price <= 0:
+                    # 价格靠近 1 个最小价位时，滑点向下取整会落到 0。
+                    # 有买一则退回买一档，无买一则退回 1 个最小价位，避免拒发可卖委托。
+                    if bid_price > 0:
+                        actual_price = self._floor_price_to_tick(bid_price, tick)
+                    elif tick > 0:
+                        actual_price = float(tick)
+                if actual_price <= 0:
+                    self._last_order_target_skip_reason = 'invalid_sell_price'
+                    self._runtime_log(
+                        f"[GmBroker 警告] 国内市价 SELL 保护价取整后无效："
+                        f"{data._name} price={price!r} protection={protection_price!r}，跳过发单。"
                     )
                     return None
                 freeze_price = 0

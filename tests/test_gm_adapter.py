@@ -252,7 +252,7 @@ def test_gm_submit_order_live_market_with_auto_downsize(monkeypatch):
     assert len(order_calls) == 1, "应实际调用一次 order_volume。"
     call = order_calls[0]
 
-    expected_freeze_price = round(10.0 * (1 + 0.01), 4)  # 国内市场市价 BUY 保护价
+    expected_freeze_price = 10.1  # 10.0 * 1.01，已在股票最小价位 0.01 上
     expected_cost_multiplier = 1.0 + 0.0003
     expected_volume = int(20300.0 / (expected_freeze_price * expected_cost_multiplier) // 100) * 100
 
@@ -294,7 +294,9 @@ def test_gm_submit_order_live_default_slippage_matches_launch_default(monkeypatc
     assert proxy is not None, "默认滑点场景下应成功下单。"
     assert len(order_calls) == 1, "应实际调用一次 order_volume。"
     assert order_calls[0]["order_type"] == mock_gm_api.OrderType_Market
-    assert order_calls[0]["price"] == pytest.approx(10.001), "GM 实盘默认保护价应体现 0.0001 滑点。"
+    assert order_calls[0]["price"] == pytest.approx(10.01), (
+        "GM 实盘默认保护价应按股票最小价位向上取整，不能把 10.001 送到 0.01 档柜台。"
+    )
 
 
 def test_gm_submit_order_logs_when_cash_fit_falls_below_min_lot(monkeypatch, capsys):
@@ -367,8 +369,8 @@ def test_gm_shse_market_buy_uses_best_ask_as_protection_price(monkeypatch):
 
     assert proxy is not None
     assert order_calls[0]["order_type"] == mock_gm_api.OrderType_Market
-    assert order_calls[0]["price"] == pytest.approx(9.2509)
-    assert proxy.reserved_cash == pytest.approx(1000 * 9.2509 + 5.0)
+    assert order_calls[0]["price"] == pytest.approx(9.251)
+    assert proxy.reserved_cash == pytest.approx(1000 * 9.251 + 5.0)
 
 
 def test_gm_live_buy_cash_fit_and_reservation_include_minimum_commission(monkeypatch):
@@ -402,13 +404,13 @@ def test_gm_live_buy_cash_fit_and_reservation_include_minimum_commission(monkeyp
     assert broker._submit_order(data, 100, "BUY", 8.287) is None
     assert order_calls == [], "低于保护价名义金额加最低佣金时不得提交最小一手。"
 
-    cash["value"] = 833.80
+    cash["value"] = 834.0
     proxy = broker._submit_order(data, 100, "BUY", 8.287)
 
     assert proxy is not None
     assert order_calls[-1]["volume"] == 100
-    assert order_calls[-1]["price"] == pytest.approx(8.2878)
-    assert proxy.reserved_cash == pytest.approx(833.78)
+    assert order_calls[-1]["price"] == pytest.approx(8.288)
+    assert proxy.reserved_cash == pytest.approx(100 * 8.288 + 5.0)
 
 
 def test_gm_szse_market_buy_uses_best_ask_as_protection_price(monkeypatch):
@@ -446,8 +448,8 @@ def test_gm_szse_market_buy_uses_best_ask_as_protection_price(monkeypatch):
 
     assert proxy is not None
     assert order_calls[0]["order_type"] == mock_gm_api.OrderType_Market
-    assert order_calls[0]["price"] == pytest.approx(10.051)
-    assert proxy.reserved_cash == pytest.approx(1000 * 10.051 + 5.0)
+    assert order_calls[0]["price"] == pytest.approx(10.052)
+    assert proxy.reserved_cash == pytest.approx(1000 * 10.052 + 5.0)
 
 
 def test_gm_submit_order_backtest_market_mode(monkeypatch):
@@ -609,6 +611,7 @@ def test_gm_live_sell_splits_by_broker_lot_limit(monkeypatch):
     monkeypatch.setattr(gm_module.config, "BROKER_LOT_LIMITS", 1_000_000)
     monkeypatch.setattr(gm_module, "OrderType_Market", mock_gm_api.OrderType_Market, raising=False)
     monkeypatch.setattr(gm_module, "OrderType_Limit", mock_gm_api.OrderType_Limit, raising=False)
+    monkeypatch.setattr(gm_module, "current", lambda symbols: [])
     monkeypatch.setattr(gm_module, "get_cash", lambda: SimpleNamespace(available=0.0, nav=0.0))
 
     order_calls = []
@@ -654,8 +657,8 @@ def test_gm_live_sell_splits_by_broker_lot_limit(monkeypatch):
     assert proxy.batch_submit_failed is False
     assert broker._pending_sells == {"GM_SELL_SPLIT_1", "GM_SELL_SPLIT_2"}
     assert all(call["order_type"] == mock_gm_api.OrderType_Market for call in order_calls)
-    assert all(call["price"] == pytest.approx(0.37) for call in order_calls), (
-        "国内市场实盘市价 SELL 必须把实时价格作为 GM 要求的保护价传入，"
+    assert all(call["price"] == pytest.approx(0.369) for call in order_calls), (
+        "国内市场实盘市价 SELL 必须把最新价向下按滑点和最小价位作为保护下限，"
         "但 order_type 仍应是 OrderType_Market。"
     )
 
@@ -684,6 +687,340 @@ def test_gm_cn_market_sell_skips_without_protection_price(monkeypatch):
 
     assert result is None
     assert order_calls == []
+    assert broker._last_order_target_skip_reason == "invalid_sell_price"
+
+
+def test_gm_shse_market_sell_uses_best_bid_as_protection_price(monkeypatch):
+    """沪市 SELL 的市价保护下限必须不高于买一，避免伪限价滞留。"""
+    import live_trader.adapters.gm_broker as gm_module
+
+    order_calls = []
+    monkeypatch.setattr(gm_module, "OrderType_Market", mock_gm_api.OrderType_Market, raising=False)
+    monkeypatch.setattr(gm_module, "OrderType_Limit", mock_gm_api.OrderType_Limit, raising=False)
+    monkeypatch.setattr(
+        gm_module,
+        "current",
+        lambda symbols: [{"price": 0.39, "quotes": [{"bid_p": 0.388, "bid_v": 1000}]}],
+    )
+    monkeypatch.setattr(gm_module, "get_cash", lambda: SimpleNamespace(available=0.0, nav=0.0))
+
+    def _fake_order_volume(**kwargs):
+        order_calls.append(kwargs)
+        order = DummyGMOrder(status=mock_gm_api.OrderStatus_New, side=kwargs["side"])
+        order.volume = kwargs["volume"]
+        order.cl_ord_id = "GM_SELL_MARKET_BID"
+        return [order]
+
+    monkeypatch.setattr(gm_module, "order_volume", _fake_order_volume)
+
+    broker = GmBrokerAdapter(context=MagicMock())
+    broker.is_live = True
+    proxy = broker._submit_order(
+        data=SimpleNamespace(_name="SHSE.512010"),
+        volume=110900,
+        side="SELL",
+        price=0.39,
+    )
+
+    assert proxy is not None
+    assert order_calls[0]["order_type"] == mock_gm_api.OrderType_Market
+    assert order_calls[0]["price"] == pytest.approx(0.387)
+    assert order_calls[0]["price"] < 0.388
+
+
+def test_gm_market_sell_floors_last_price_when_quotes_missing(monkeypatch):
+    """盘口缺失时仍按最新价向下取整，不能把 0.39 原样当作保护下限。"""
+    import live_trader.adapters.gm_broker as gm_module
+
+    order_calls = []
+    monkeypatch.setattr(gm_module, "OrderType_Market", mock_gm_api.OrderType_Market, raising=False)
+    monkeypatch.setattr(gm_module, "current", lambda symbols: [])
+    monkeypatch.setattr(gm_module, "get_cash", lambda: SimpleNamespace(available=0.0, nav=0.0))
+
+    def _fake_order_volume(**kwargs):
+        order_calls.append(kwargs)
+        order = DummyGMOrder(status=mock_gm_api.OrderStatus_New, side=kwargs["side"])
+        order.volume = kwargs["volume"]
+        order.cl_ord_id = "GM_SELL_MARKET_LAST"
+        return [order]
+
+    monkeypatch.setattr(gm_module, "order_volume", _fake_order_volume)
+
+    broker = GmBrokerAdapter(context=MagicMock())
+    broker.is_live = True
+    proxy = broker._submit_order(
+        data=SimpleNamespace(_name="SHSE.512010"),
+        volume=100,
+        side="SELL",
+        price=0.39,
+    )
+
+    assert proxy is not None
+    assert order_calls[0]["order_type"] == mock_gm_api.OrderType_Market
+    assert order_calls[0]["price"] == pytest.approx(0.389)
+
+
+def test_gm_market_sell_steps_down_one_tick_when_slippage_zero_and_quotes_missing(monkeypatch):
+    """无买一且滑点为 0 时，保护下限仍须比最新价低 1 档。"""
+    import live_trader.adapters.gm_broker as gm_module
+
+    order_calls = []
+    monkeypatch.setattr(gm_module, "OrderType_Market", mock_gm_api.OrderType_Market, raising=False)
+    monkeypatch.setattr(gm_module, "current", lambda symbols: [])
+    monkeypatch.setattr(gm_module, "get_cash", lambda: SimpleNamespace(available=0.0, nav=0.0))
+
+    def _fake_order_volume(**kwargs):
+        order_calls.append(kwargs)
+        order = DummyGMOrder(status=mock_gm_api.OrderStatus_New, side=kwargs["side"])
+        order.volume = kwargs["volume"]
+        order.cl_ord_id = "GM_SELL_ZERO_SLIP"
+        return [order]
+
+    monkeypatch.setattr(gm_module, "order_volume", _fake_order_volume)
+
+    broker = GmBrokerAdapter(context=MagicMock(), slippage_override=0.0)
+    broker.is_live = True
+    proxy = broker._submit_order(
+        data=SimpleNamespace(_name="SHSE.512010"),
+        volume=100,
+        side="SELL",
+        price=0.39,
+    )
+
+    assert proxy is not None
+    assert order_calls[0]["order_type"] == mock_gm_api.OrderType_Market
+    assert order_calls[0]["price"] == pytest.approx(0.389)
+
+
+def test_gm_stock_sell_steps_down_one_tick_when_quotes_missing_and_zero_slippage(monkeypatch):
+    """A 股 0.01 最小价位在无买一、滑点为 0 时也必须低 1 档。"""
+    import live_trader.adapters.gm_broker as gm_module
+
+    order_calls = []
+    monkeypatch.setattr(gm_module, "OrderType_Market", mock_gm_api.OrderType_Market, raising=False)
+    monkeypatch.setattr(gm_module, "current", lambda symbols: [])
+    monkeypatch.setattr(gm_module, "get_cash", lambda: SimpleNamespace(available=0.0, nav=0.0))
+
+    def _fake_order_volume(**kwargs):
+        order_calls.append(kwargs)
+        order = DummyGMOrder(status=mock_gm_api.OrderStatus_New, side=kwargs["side"])
+        order.volume = kwargs["volume"]
+        order.cl_ord_id = "GM_SELL_STOCK_TICK"
+        return [order]
+
+    monkeypatch.setattr(gm_module, "order_volume", _fake_order_volume)
+
+    broker = GmBrokerAdapter(context=MagicMock(), slippage_override=0.0)
+    broker.is_live = True
+    proxy = broker._submit_order(
+        data=SimpleNamespace(_name="SHSE.600000"),
+        volume=100,
+        side="SELL",
+        price=10.0,
+    )
+
+    assert proxy is not None
+    assert order_calls[0]["order_type"] == mock_gm_api.OrderType_Market
+    assert order_calls[0]["price"] == pytest.approx(9.99)
+
+
+def test_gm_market_sell_zero_slippage_may_equal_best_bid(monkeypatch):
+    """有买一时滑点为 0 允许保护下限等于买一，市价单仍可按买一成交。"""
+    import live_trader.adapters.gm_broker as gm_module
+
+    order_calls = []
+    monkeypatch.setattr(gm_module, "OrderType_Market", mock_gm_api.OrderType_Market, raising=False)
+    monkeypatch.setattr(
+        gm_module,
+        "current",
+        lambda symbols: [{"price": 0.39, "quotes": [{"bid_p": 0.388, "bid_v": 1000}]}],
+    )
+    monkeypatch.setattr(gm_module, "get_cash", lambda: SimpleNamespace(available=0.0, nav=0.0))
+
+    def _fake_order_volume(**kwargs):
+        order_calls.append(kwargs)
+        order = DummyGMOrder(status=mock_gm_api.OrderStatus_New, side=kwargs["side"])
+        order.volume = kwargs["volume"]
+        order.cl_ord_id = "GM_SELL_BID_ZERO_SLIP"
+        return [order]
+
+    monkeypatch.setattr(gm_module, "order_volume", _fake_order_volume)
+
+    broker = GmBrokerAdapter(context=MagicMock(), slippage_override=0.0)
+    broker.is_live = True
+    proxy = broker._submit_order(
+        data=SimpleNamespace(_name="SHSE.512010"),
+        volume=100,
+        side="SELL",
+        price=0.39,
+    )
+
+    assert proxy is not None
+    assert order_calls[0]["order_type"] == mock_gm_api.OrderType_Market
+    assert order_calls[0]["price"] == pytest.approx(0.388)
+
+
+def test_gm_market_buy_steps_up_one_tick_when_slippage_zero_and_quotes_missing(monkeypatch):
+    """无卖一且滑点为 0 时，买入保护上限仍须比最新价高 1 档。"""
+    import live_trader.adapters.gm_broker as gm_module
+
+    order_calls = []
+    monkeypatch.setattr(gm_module, "OrderType_Market", mock_gm_api.OrderType_Market, raising=False)
+    monkeypatch.setattr(gm_module, "current", lambda symbols: [{"price": 10.0, "quotes": []}])
+    monkeypatch.setattr(gm_module, "get_cash", lambda: SimpleNamespace(available=0.0, nav=0.0))
+
+    def _fake_order_volume(**kwargs):
+        order_calls.append(kwargs)
+        return [DummyGMOrder(status=mock_gm_api.OrderStatus_New, side=kwargs["side"])]
+
+    monkeypatch.setattr(gm_module, "order_volume", _fake_order_volume)
+
+    broker = GmBrokerAdapter(
+        context=MagicMock(),
+        slippage_override=0.0,
+        commission_override=0.0003,
+    )
+    broker.is_live = True
+    monkeypatch.setattr(broker, "_fetch_real_cash", lambda: 1_000_000.0)
+    proxy = broker._submit_order(
+        data=SimpleNamespace(_name="SHSE.600000"),
+        volume=100,
+        side="BUY",
+        price=10.0,
+    )
+
+    assert proxy is not None
+    assert order_calls[0]["order_type"] == mock_gm_api.OrderType_Market
+    assert order_calls[0]["price"] == pytest.approx(10.01)
+
+
+def test_gm_market_buy_ceils_etf_last_price_when_quotes_missing(monkeypatch):
+    """ETF 无卖一时，默认滑点也要向上对齐到 0.001，不能把 0.390039 四舍五入回最新价。"""
+    import live_trader.adapters.gm_broker as gm_module
+
+    order_calls = []
+    monkeypatch.setattr(gm_module, "OrderType_Market", mock_gm_api.OrderType_Market, raising=False)
+    monkeypatch.setattr(gm_module, "current", lambda symbols: [])
+    monkeypatch.setattr(gm_module, "get_cash", lambda: SimpleNamespace(available=0.0, nav=0.0))
+
+    def _fake_order_volume(**kwargs):
+        order_calls.append(kwargs)
+        return [DummyGMOrder(status=mock_gm_api.OrderStatus_New, side=kwargs["side"])]
+
+    monkeypatch.setattr(gm_module, "order_volume", _fake_order_volume)
+
+    broker = GmBrokerAdapter(
+        context=MagicMock(),
+        commission_override=0.0003,
+    )
+    broker.is_live = True
+    monkeypatch.setattr(broker, "_fetch_real_cash", lambda: 1_000_000.0)
+    proxy = broker._submit_order(
+        data=SimpleNamespace(_name="SHSE.512010"),
+        volume=100,
+        side="BUY",
+        price=0.39,
+    )
+
+    assert proxy is not None
+    assert order_calls[0]["order_type"] == mock_gm_api.OrderType_Market
+    assert order_calls[0]["price"] == pytest.approx(0.391)
+
+
+def test_gm_market_sell_keeps_bid_when_price_is_one_tick(monkeypatch):
+    """买一等于 1 个最小价位时，滑点取整失效后回退到买一档。"""
+    import live_trader.adapters.gm_broker as gm_module
+
+    order_calls = []
+    monkeypatch.setattr(gm_module, "OrderType_Market", mock_gm_api.OrderType_Market, raising=False)
+    monkeypatch.setattr(
+        gm_module,
+        "current",
+        lambda symbols: [{"price": 0.01, "quotes": [{"bid_p": 0.01, "bid_v": 100}]}],
+    )
+    monkeypatch.setattr(gm_module, "get_cash", lambda: SimpleNamespace(available=0.0, nav=0.0))
+
+    def _fake_order_volume(**kwargs):
+        order_calls.append(kwargs)
+        order = DummyGMOrder(status=mock_gm_api.OrderStatus_New, side=kwargs["side"])
+        order.volume = kwargs["volume"]
+        order.cl_ord_id = "GM_SELL_MIN_BID"
+        return [order]
+
+    monkeypatch.setattr(gm_module, "order_volume", _fake_order_volume)
+
+    broker = GmBrokerAdapter(context=MagicMock())
+    broker.is_live = True
+    proxy = broker._submit_order(
+        data=SimpleNamespace(_name="SHSE.600000"),
+        volume=100,
+        side="SELL",
+        price=0.01,
+    )
+
+    assert proxy is not None
+    assert order_calls[0]["order_type"] == mock_gm_api.OrderType_Market
+    assert order_calls[0]["price"] == pytest.approx(0.01)
+
+
+def test_gm_market_sell_falls_back_to_one_tick_when_quotes_missing_at_minimum(monkeypatch):
+    """无买一且最新价为 1 档时，保护下限回退到 1 个最小价位。"""
+    import live_trader.adapters.gm_broker as gm_module
+
+    order_calls = []
+    monkeypatch.setattr(gm_module, "OrderType_Market", mock_gm_api.OrderType_Market, raising=False)
+    monkeypatch.setattr(gm_module, "current", lambda symbols: [])
+    monkeypatch.setattr(gm_module, "get_cash", lambda: SimpleNamespace(available=0.0, nav=0.0))
+
+    def _fake_order_volume(**kwargs):
+        order_calls.append(kwargs)
+        order = DummyGMOrder(status=mock_gm_api.OrderStatus_New, side=kwargs["side"])
+        order.volume = kwargs["volume"]
+        order.cl_ord_id = "GM_SELL_MIN_TICK"
+        return [order]
+
+    monkeypatch.setattr(gm_module, "order_volume", _fake_order_volume)
+
+    broker = GmBrokerAdapter(context=MagicMock())
+    broker.is_live = True
+    proxy = broker._submit_order(
+        data=SimpleNamespace(_name="SHSE.600000"),
+        volume=100,
+        side="SELL",
+        price=0.01,
+    )
+
+    assert proxy is not None
+    assert order_calls[0]["order_type"] == mock_gm_api.OrderType_Market
+    assert order_calls[0]["price"] == pytest.approx(0.01)
+
+
+def test_gm_submit_order_backtest_market_sell_price_is_zero(monkeypatch):
+    """回测 SELL 仍传 price=0，由引擎按 Open 撮合。"""
+    import live_trader.adapters.gm_broker as gm_module
+
+    order_calls = []
+    monkeypatch.setattr(gm_module, "OrderType_Market", mock_gm_api.OrderType_Market, raising=False)
+    monkeypatch.setattr(gm_module, "get_cash", lambda: SimpleNamespace(available=0.0, nav=0.0))
+
+    def _fake_order_volume(**kwargs):
+        order_calls.append(kwargs)
+        return [DummyGMOrder(status=mock_gm_api.OrderStatus_New, side=kwargs["side"])]
+
+    monkeypatch.setattr(gm_module, "order_volume", _fake_order_volume)
+
+    broker = GmBrokerAdapter(context=MagicMock())
+    broker.is_live = False
+    proxy = broker._submit_order(
+        data=SimpleNamespace(_name="SHSE.512010"),
+        volume=100,
+        side="SELL",
+        price=0.39,
+    )
+
+    assert proxy is not None
+    assert order_calls[0]["order_type"] == mock_gm_api.OrderType_Market
+    assert order_calls[0]["price"] == 0
 
 
 def test_gm_adapter_final_guard_blocks_oversized_direct_submission(monkeypatch):
