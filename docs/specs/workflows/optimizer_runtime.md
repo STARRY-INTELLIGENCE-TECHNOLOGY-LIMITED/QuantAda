@@ -54,6 +54,7 @@
    - `mix_score_us_turbo`（美股冲锋）：直接复用 A 股 Turbo 公式，再减月度一致性软惩罚(月度正收益占比低于 40% 线性扣分，最多 10)。与 A 股版的唯一差别是月度一致性。
    - `mix_score_origin`（负对照组，野生基准）：`2 * calmar + 2 * 总收益(小数，未年化) + sharpe/16`，交易不足 10 笔时按缺口线性扣分，0 笔扣 10，不再有 -10 台阶。注意其收益项未年化，窗口越长越偏向高收益。
    - `us_robust`（美股稳健）：收益、风险比率、Calmar、超额收益加权，月度胜率与盈亏比有界调整，回撤 8% 起温和扣分、12% 起加重、20% 以上每点再扣 6 分（取代原先跳到 -100 的硬门槛，在 20% 处连续）。最防守。
+   - `us_robust_fold`（美股稳健候选，未进默认列表）：公式与 `us_robust` 完全相同，唯一差别是先自行从 `timereturn_monthly` 合成满 12 个月的自然年度收益并填入 `fold_annual_returns_pct`，让年度中位数(30%)与最差年(20%)真正进入年化项。该字段在优化器链路里没有任何生产者，所以 `us_robust` 的这部分一直是死分支。不足一个完整年度时自动退化为 `us_robust`，评分逐位相同。它不改变任何既有 metric 的口径，只作为候选加入 `--metric` 陪跑，用训练结果自行证明。`METRIC_VERSION` 与 `us_robust` 同为 2。
    - `option_carry_robust`：见上一条，本就是连续铰链项，无台阶。
    Turbo 类对回撤和样本量的容忍度明显高于稳健类：同一对合成结果（年化 60% / 回撤 35% / 25 笔 对 年化 25% / 回撤 10% / 60 笔，1 年窗口），Turbo 选前者，`mix_score_origin` 与 `us_robust` 选后者，由 `tests/test_metric_scoring.py` 固化。
    评分公式变化会改变分数尺度。评分模块用 `METRIC_VERSION`（缺省 1）声明版本，公式或量纲变化时递增；Study 创建时记录 `_optimizer_metric_version`，续传匹配（`optimizer/study_resume.py`）要求记录值（旧 Study 缺记录按 1）等于当前评分版本，不符的旧 Study 不匹配、不续传、不列入候选，并从新 Study 开始；显式 `--study_name` 指向版本不符的 Study 时直接报错。`mix_score_turbo`、`mix_score_us_turbo`、`mix_score_origin`、`us_robust` 已升到 2；私有评分未声明版本时行为不变。

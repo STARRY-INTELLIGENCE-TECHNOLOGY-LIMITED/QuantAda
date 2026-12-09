@@ -103,3 +103,35 @@
 3. `full` 不能与其他范围混用；其余范围可用逗号组合，并复用同一次回测结果打开多个窗口。
 4. 新增图表范围不得改变策略决策、撮合、优化目标或实盘路径。
 
+## 7. 分组交叉验证
+1. 可选约定：选股器模块可提供 `validation_groups() -> dict[str, list[str]]`，返回若干与训练池无关的独立标的池。
+   模块级函数或实例方法都可用；框架不自动发现该函数，调用方取到字典后自行传入判定入口。
+   它不是 `BaseSelector` 抽象方法，未实现的选股器不受任何影响。
+2. 池子归属选股器，判定归属框架，两者都不进入 optimizer：搜索空间、Study 身份、trial 目标函数均不受影响。
+3. 判定入口是 `common/pool_validation.run_group_validation(groups, runner, candidate_params, baseline_params, thresholds=None, logger=None)`。
+   `runner(symbols, params) -> dict` 由调用方注入，模块本身不导入 `Backtester`、不依赖券商，因此任意策略与回测引擎都能复用。
+4. 指标键按候选顺序自动识别：收益取 `annual_return_pct`/`total_return_pct`/`annual_return`/`total_return`，
+   回撤取 `max_drawdown_pct`/`mdd`/`max_drawdown`/`drawdown`；小数口径自动折算为百分点，回撤统一取绝对值。
+5. 判定看同一分组内候选相对基线的增量，不跨池比较绝对值：收益下滑超过 `max_return_drop_pct`（默认 5pp）
+   或回撤扩大超过 `max_drawdown_worsen_pct`（默认 5pp）记为退化。`require_majority=True` 时多数分组不退化即通过，
+   为 `False` 时要求全部分组不退化。
+6. 任一分组回测抛异常、缺少收益或回撤指标、或基线参数为空，该分组记为无法评估；只要存在无法评估的分组，
+   整体结论一律为不通过，不允许把测不出来的情况当成通过。
+7. 单组失败不影响其他分组继续跑；传入的参数字典在每次调用前做浅拷贝，调用方参数不会被污染。
+
+## 8. 重训触发判定
+1. `common/retrain_trigger.py` 只做判定与文本生成，不接 optimizer、不注册定时任务、不自行发送消息。
+   每日推送由使用者自行接入，模块不出现第二套调度。
+2. 入口 `evaluate_retrain_need(monthly_returns, months_since_last_train, thresholds=None) -> RetrainDecision`。
+
+   `monthly_returns_from_equity(equity_series)` 可从带 DatetimeIndex 的净值序列切出月度收益列表；
+   进度按月对齐，非月频序列不适用。
+3. 触发是三重与门：长窗恶化（12 个月滚动卡玛低于 `calmar_floor` 或最大回撤高于 `drawdown_ceiling`）、
+   短窗亏损（最近 6 个月复合收益为负）、冷却期已过（距上次训练不少于 `cooldown_months`）。三者同时满足才建议重训。
+4. 只有长窗恶化、近期仍在赚钱时不触发：这种情况重训等于追涨杀跌。历史不足 `min_history_months` 时不触发。
+   零回撤时卡玛记为 99.0，视为正常，不因除零判成恶化。
+5. `format_message(decision, strategy_name=None)` 生成中文文本，首行是 `【建议重新训练】` 或 `【暂不需要重训】`，
+   需要时逐条列出触发判据与当前指标，可直接拼进日常推送。
+6. `push_retrain_advice(decision, ...)` 仅在调用方显式传入 alarm 时发送，发送失败返回 `False` 而不抛异常；
+   测试模式不发送任何外部通知。
+
