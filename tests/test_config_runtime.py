@@ -255,14 +255,38 @@ def test_tushare_provider_resolves_token_when_constructed(monkeypatch):
     assert provider.pro is sentinel
 
 
-def test_sxsc_tushare_provider_resolves_token_when_constructed(monkeypatch):
-    import data_providers.sxsctushare_provider as sxsc_module
+def test_tushare_provider_uses_configured_relay_url(monkeypatch):
+    """中继服务器只换域名，请求协议沿用官方 SDK。"""
+    import data_providers.tushare_provider as tushare_module
 
-    monkeypatch.setattr(sxsc_module.config, "SXSC_TUSHARE_TOKEN", "runtime-token")
+    class FakeApi:
+        """占位 SDK 客户端；真实 DataApi 同样靠实例属性承载 http_url。"""
 
-    provider = sxsc_module.SxscTushareDataProvider()
+    sentinel = FakeApi()
+    monkeypatch.setattr(tushare_module.config, "TUSHARE_TOKEN", "relay-token")
+    monkeypatch.setattr(tushare_module.config, "TUSHARE_RELAY_URL", "https://relay.invalid/api/tushare")
+    monkeypatch.setattr(tushare_module.ts, "set_token", lambda token: None)
+    monkeypatch.setattr(tushare_module.ts, "pro_api", lambda: sentinel)
 
-    assert provider.token == "runtime-token"
+    provider = tushare_module.TushareDataProvider()
+
+    assert provider.pro is sentinel
+    assert sentinel._DataApi__http_url == "https://relay.invalid/api/tushare"
+
+
+def test_tushare_provider_keeps_official_endpoint_without_relay(monkeypatch):
+    import data_providers.tushare_provider as tushare_module
+
+    sentinel = object()
+    monkeypatch.setattr(tushare_module.config, "TUSHARE_TOKEN", "official-token")
+    monkeypatch.setattr(tushare_module.config, "TUSHARE_RELAY_URL", "")
+    monkeypatch.setattr(tushare_module.ts, "set_token", lambda token: None)
+    monkeypatch.setattr(tushare_module.ts, "pro_api", lambda: sentinel)
+
+    provider = tushare_module.TushareDataProvider()
+
+    assert provider.pro is sentinel
+    assert not hasattr(sentinel, "_DataApi__http_url")
 
 
 def test_tiingo_provider_resolves_token_when_constructed(monkeypatch):

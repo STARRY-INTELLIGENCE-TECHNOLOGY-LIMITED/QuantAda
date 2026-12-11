@@ -51,7 +51,7 @@ def normalize_source_name(source: str) -> str:
     }:
         return 'hybrid'
     if normalized == 'sxsc_tushare':
-        return 'sxsctushare'
+        return 'tushare'
     return _PLATFORM_DEFAULT_SOURCES.get(normalized, normalized)
 
 

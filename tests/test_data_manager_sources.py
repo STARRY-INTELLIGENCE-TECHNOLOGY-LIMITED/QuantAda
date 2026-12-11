@@ -225,7 +225,7 @@ def test_data_manager_normalizes_platform_source_aliases():
     assert DataManager._split_source_names("gmi") == ["gmi"]
     assert DataManager._split_source_names("futu") == ["futu"]
     assert DataManager._split_source_names("thetadata") == ["theta"]
-    assert DataManager._split_source_names("sxsc_tushare") == ["sxsctushare"]
+    assert DataManager._split_source_names("sxsc_tushare") == ["tushare"]
     assert DataManager._split_source_names("theta + futu") == ["hybrid"]
     assert DataManager._split_source_names("theta+futu,cboe") == ["hybrid", "cboe"]
     assert DataManager._split_source_names("theta_futu_sec") == ["hybrid", "sec"]

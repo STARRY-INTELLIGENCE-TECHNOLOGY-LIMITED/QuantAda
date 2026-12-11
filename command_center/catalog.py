@@ -113,7 +113,6 @@ _PROVIDER_CREDENTIALS = {
     "theta": "THETADATA_TOKEN",
     "thetadata": "THETADATA_TOKEN",
     "tushare": "TUSHARE_TOKEN",
-    "sxsc_tushare": "SXSC_TUSHARE_TOKEN",
 }
 
 
@@ -1002,7 +1001,7 @@ def default_catalog(project_root=None, source_root=None) -> CommandCatalog:
         VariableSpec("OCC_ACTIONS_URL", "", "OCC contract adjustment CSV/JSON URL"),
         VariableSpec("OCC_ACTIONS_PATH", "", "Local OCC contract adjustment archive"),
         VariableSpec("EARNINGS_ARCHIVE_PATH", "", "Point-in-time earnings snapshot archive"),
-        VariableSpec("SXSC_TUSHARE_TOKEN", "", "SXSC Tushare token"),
+        VariableSpec("TUSHARE_RELAY_URL", "", "Tushare relay server URL"),
         VariableSpec("CN_LOT_SIZE", "100", "A 股最小交易单位"),
         VariableSpec("GLOBAL_LOT_SIZE", "1", "全球市场最小交易单位"),
         VariableSpec("IBKR_HOST", "", "IBKR 主机地址"),

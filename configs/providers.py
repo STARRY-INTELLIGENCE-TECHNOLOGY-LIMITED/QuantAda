@@ -3,11 +3,12 @@
 import os
 
 
-# Tushare Pro API 令牌；未配置时 Provider 会安全跳过。
+# Tushare Pro API 令牌；官方接口与中继服务器共用同一个令牌，未配置时 Provider 会安全跳过。
 TUSHARE_TOKEN = 'your_token_here'
 
-# 山西证券 Tushare 代理 API 令牌；未配置时 Provider 会安全跳过。
-SXSC_TUSHARE_TOKEN = 'your_token_here'
+# Tushare 中继服务器根地址；留空表示直连官方。SDK 会在该地址后追加 /接口名 发起请求。
+# 例：https://tl.kaixin8.top/tushare/sdk 、 https://datahubco.com/api/tushare
+TUSHARE_RELAY_URL = os.getenv('TUSHARE_RELAY_URL', '').strip()
 
 # Tiingo API 令牌；未配置时 Provider 会安全跳过。
 TIINGO_TOKEN = 'your_token_here'

@@ -26,20 +26,6 @@ def test_tushare_skips_non_daily_requests(timeframe, compression):
     "timeframe, compression",
     [("Minutes", 5), ("Weeks", 1), ("Days", 2)],
 )
-def test_sxsc_tushare_skips_non_daily_requests(monkeypatch, timeframe, compression):
-    import data_providers.sxsctushare_provider as module
-
-    provider = object.__new__(module.SxscTushareDataProvider)
-    provider.token = "token"
-    monkeypatch.setattr(module.requests, "post", lambda *a, **k: pytest.fail("unexpected request"))
-
-    assert provider.get_data("SHSE.600519", "20240101", "20240131", timeframe, compression) is None
-
-
-@pytest.mark.parametrize(
-    "timeframe, compression",
-    [("Minutes", 5), ("Weeks", 1), ("Days", 2)],
-)
 def test_tiingo_skips_non_daily_requests(timeframe, compression):
     import data_providers.tiingo_provider as module
 

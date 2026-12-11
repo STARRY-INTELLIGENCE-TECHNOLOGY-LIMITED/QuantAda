@@ -12,6 +12,25 @@ If a proposed change conflicts with these rules, reject or redesign it.
 - align behavior to current code/tests first
 - then update `docs/specs/*` and `agent_prompts/*` in the same change
 
+## 0.6) 公开仓库信息边界（硬性）
+本仓库推送到公开 GitHub（`github.com/SUTFutureCoder/QuantAda`），**一切被 git 跟踪的文件都是公开面**。
+框架代码可以公开，研究结论不可以。
+
+1. 禁止写入任何被跟踪文件的内容：
+- 回测研究结论、因子有效性、参数搜索的胜负结果、样本内/样本外收益与回撤数字；
+- 实盘或私有策略的参数组、信号公式、选股池规则、买卖阈值、择时规则；
+- 客户/私有项目的数据、标的清单、成交额与容量测算、失败方向的复盘细节。
+2. 允许写入的内容：框架契约、接口定义、模块职责、工作流机制、评分公式的通用说明。
+描述机制时不得附带具体策略的调优数值或实测收益。
+3. 研究结论的唯一落盘位置是 `.data/research/`（已 gitignore）或私有策略仓库；
+写给后续 agent 看的研究备忘放 `.data/research/notes/`，不要放 `docs/specs/`。
+4. 提交前自查（任一为"是"就不能提交）：
+- 这份内容会不会告诉别人该买什么、什么时候买、买多少？
+- 里面的数字能不能反推出一个可交易的参数组？
+- 它是不是「我跑了 X 得出 Y 有效/无效」的叙述，而不是「X 接口如何工作」的说明？
+5. 已有违规要就地清理：把内容从被跟踪文件移到 `.data/research/notes/` 并删除原文件；
+若已进入 git 历史，需在提交说明中报告，由人决定是否重写历史。
+
 ## 1) Core Principles (Non-Negotiable)
 1. High Self-Healing First
 - Prefer recovery over perfection: reconnect, retry, reconcile, alarm.

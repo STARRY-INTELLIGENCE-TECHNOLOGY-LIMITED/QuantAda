@@ -7,22 +7,29 @@ from .base_provider import BaseDataProvider
 
 class TushareDataProvider(BaseDataProvider):
     """
-    使用Tushare Pro获取数据
+    使用Tushare Pro获取数据；可指向中继服务器，请求协议与官方 SDK 一致
     """
     PRIORITY = 20
 
-    def __init__(self, token: str = None):
+    def __init__(self, token: str = None, http_url: str = None):
         # 在实例化时解析默认值。``run.py`` 在导入提供者模块之后才应用
         # --config；如果使用 ``config.TUSHARE_TOKEN`` 作为函数默认参数，
         # 旧值会在导入时被冻结，从而静默忽略命令行覆盖。
         if token is None:
             token = getattr(config, 'TUSHARE_TOKEN', None)
+        if http_url is None:
+            http_url = getattr(config, 'TUSHARE_RELAY_URL', None)
+        self.http_url = str(http_url or '').strip()
         if not token or token == 'your_token_here':
             print("Warning: Tushare token is not configured. Tushare provider will be skipped.")
             self.pro = None
         else:
             ts.set_token(token)
             self.pro = ts.pro_api()
+            # 中继服务器只是把同一个 SDK 请求换个域名；协议与参数完全一致，因此不需要第二套客户端。
+            if self.http_url:
+                self.pro._DataApi__http_url = self.http_url
+                print(f"Tushare: Using relay server {self.http_url}.")
 
     def get_data(self, symbol: str, start_date: str = None, end_date: str = None,
                  timeframe: str = 'Days', compression: int = 1) -> pd.DataFrame:

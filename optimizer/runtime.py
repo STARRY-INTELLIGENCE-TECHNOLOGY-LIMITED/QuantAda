@@ -2380,7 +2380,6 @@ class OptimizationJob:
         if source_hint:
             market_by_source = {
                 "tushare": "CN",
-                "sxsc_tushare": "CN",
                 "akshare": "CN",
                 "gm": "CN",
                 "ibkr": "US",

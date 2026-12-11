@@ -309,7 +309,7 @@ def _run_main():
                         help="策略参数 (JSON字符串, 例如: \"{\'selectTopK\': 2, \'target_buffer\': 0.95}\")")
     parser.add_argument('--selection', type=str, default=None, help="选股器路径；支持 A+B 并集，优化/训练还支持逗号分组")
     parser.add_argument('--data_source', type=str, default=None,
-                        help="指定数据源 (例如: csv akshare tushare sxsc_tushare tiingo futu gm)")
+                        help="指定数据源 (例如: csv akshare tushare tiingo futu gm)")
     parser.add_argument('--symbols', type=str, default='SHSE.510300', help="以,分割的回测标的代码 (默认: SHSE.510300)")
     parser.add_argument('--cash', type=float, default=None, help="初始资金 (回测默认: 100000.0、实盘默认全仓)")
     parser.add_argument('--commission', type=float, default=0, help="手续费率，例如：万1.5为:0.00015 (默认：0)")

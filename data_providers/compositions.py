@@ -12,7 +12,7 @@ _PROVIDER_ALIASES = {
     'gm_broker': 'gm',
     'ibkr': 'ibkr',
     'ib_broker': 'ibkr',
-    'sxsc_tushare': 'sxsctushare',
+    'sxsc_tushare': 'tushare',
 }
 
 

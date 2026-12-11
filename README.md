@@ -66,7 +66,7 @@ DB_URL = "sqlite:///quantada_logs.db"
 | 配置文件 | 主要配置项 | 用途 |
 | --- | --- | --- |
 | `config.py` | `LOT_SIZE`、`DATA_PATH`、`LOG`、`PRINT_PLAN`、`KEEP_OVERNIGHT_ORDERS` | 框架、回测和通用执行 |
-| `configs/providers.py` | `TUSHARE_TOKEN`、`SXSC_TUSHARE_TOKEN`、`TIINGO_TOKEN`、`THETADATA_TOKEN`、`EODHD_API_TOKEN`、`SEC_USER_AGENT`、`OCC_ACTIONS_URL/PATH`、`EARNINGS_ARCHIVE_PATH`、`DATA_PROVIDER_COMPOSITIONS`、`DATA_PROVIDER_ALIASES` | 历史行情、估值、调整合约、点时财报与可配置组合 |
+| `configs/providers.py` | `TUSHARE_TOKEN`、`TUSHARE_RELAY_URL`、`TIINGO_TOKEN`、`THETADATA_TOKEN`、`EODHD_API_TOKEN`、`SEC_USER_AGENT`、`OCC_ACTIONS_URL/PATH`、`EARNINGS_ARCHIVE_PATH`、`DATA_PROVIDER_COMPOSITIONS`、`DATA_PROVIDER_ALIASES` | 历史行情、估值、调整合约、点时财报与可配置组合 |
 | `configs/futu.py` | `FUTU_HOST`、`FUTU_PORT`、`FUTU_RSA_KEY_PATH`、账户/交易键、`FUTU_BROKER_ENVIRONMENTS` | 富途 OpenD 行情与官方交易连接；RSA 路径为空时使用明文协议；常规配置通过 `FUTU_TRADE_PASSWORD_ENV` 或 `FUTU_TRADE_PASSWORD_MD5_ENV` 引用外部环境变量，私有工作台方案可单独保存本机解锁凭据 |
 | `configs/alarms.py` | `ALARMS_ENABLED`、`DINGTALK_WEBHOOK`、`DINGTALK_SECRET`、`WECOM_WEBHOOK`、`ALARM_LEVEL` | 报警通道 |
 | `configs/gm.py` | `GM_TOKEN`、`GM_PRICE_ADJUSTMENT`、`GM_BROKER_ENVIRONMENTS` | GM Broker/连接环境（运行时显示为 `BROKER_ENVIRONMENTS['gm_broker']`）；`GM_PRICE_ADJUSTMENT` 控制历史行情复权口径（1 前复权默认、0 原始价格、2 后复权） |

@@ -44,7 +44,7 @@
 - 回测/优化保留历史交易日的完整日线，并在窗口末日保留最新可见行；实盘保留同日最新可验证快照。相同交易日只保留一行，不同标的的日线时间键必须对齐
 - 失败时返回 `None`
 5. DataManager 支持单个或多个 `data_source` 名称，多个 provider 可按逗号或空格分隔
-6. 日内 provider 必须同时按能力支持 `timeframe='Minutes'|'Seconds'` 与 `compression`；日期参数在日内模式应保留到秒，增量窗口不得擅自扩成整年高频明细。日内 K 线索引统一为 K 线结束时刻（GM `eob`、Futu 原生；IBKR 返回开始时刻，由 Provider 加上一个周期改为结束时刻）；日内请求的纯日期结束边界表示该日整天。只支持部分周期的 Provider 遇到不支持的 `timeframe/compression` 必须返回 `None` 让责任链回退，不得用日线冒充分钟/周线等周期：Tushare、SXSC Tushare、Tiingo 只支持 `Days/1`，AkShare 只支持原生日/周/月（`compression=1`）与指定分钟周期，ETF 路径只支持日线。
+6. 日内 provider 必须同时按能力支持 `timeframe='Minutes'|'Seconds'` 与 `compression`；日期参数在日内模式应保留到秒，增量窗口不得擅自扩成整年高频明细。日内 K 线索引统一为 K 线结束时刻（GM `eob`、Futu 原生；IBKR 返回开始时刻，由 Provider 加上一个周期改为结束时刻）；日内请求的纯日期结束边界表示该日整天。只支持部分周期的 Provider 遇到不支持的 `timeframe/compression` 必须返回 `None` 让责任链回退，不得用日线冒充分钟/周线等周期：Tushare（含中继服务器）、Tiingo 只支持 `Days/1`，AkShare 只支持原生日/周/月（`compression=1`）与指定分钟周期，ETF 路径只支持日线。
 6a. `timeframe='Day:HH:MM[:SS]'`（大小写与 `Days:` 别名均可）表示将分钟 K 线按交易日聚合到该时刻，包含 cutoff K 线；默认 `Days` 仍请求完整日线。DataManager 负责把请求转换为 `Minutes/1`，cutoff 为整 5 分钟时可使用原生 `Minutes/5`、按本地交易日计算 OHLCV 并缓存独立的 cutoff 文件，Provider 不得把 cutoff 之后的 K 线带入结果。没有可见分钟 K 的交易日不补造空 K 线；返回行情起止偏差超过 3 个自然日时必须拒绝，避免把一周缺口当成完整历史。截止日线缓存必须覆盖请求起点和终点，不能用较晚开始的缓存冒充完整窗口。
 6b. AkShare 分钟行情必须使用 `stock_zh_a_hist_min_em`/`fund_etf_hist_min_em`，接口返回窗口不足时不得静默当作完整历史；`Day:14:45:00` 可用 5 分钟原生 K 聚合。
 7. SDK/网络调用必须使用有限超时；秒级请求的单次超时应明显短于数据周期。瞬时失败默认总尝试 5 次，作为模块常量而非配置项。24x7 数据源不得强制应用常规交易时段过滤。

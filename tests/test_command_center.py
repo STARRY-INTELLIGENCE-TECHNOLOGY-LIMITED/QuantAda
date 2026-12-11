@@ -525,7 +525,7 @@ def test_variable_values_reverse_display_project_config(
         catalog,
         {
             "TIINGO_TOKEN",
-            "SXSC_TUSHARE_TOKEN",
+            "TUSHARE_RELAY_URL",
             "WECOM_WEBHOOK",
             "GM_TOKEN",
             "GM_HOST",
@@ -538,12 +538,12 @@ def test_variable_values_reverse_display_project_config(
     monkeypatch.setattr("command_center.catalog.os.environ", {}, raising=False)
     monkeypatch.setattr("command_center.catalog._command_set_candidate_paths", lambda: ())
     monkeypatch.setattr("config.TIINGO_TOKEN", "tiingo-from-config")
-    monkeypatch.setattr("config.SXSC_TUSHARE_TOKEN", "sxsc-from-config")
+    monkeypatch.setattr("config.TUSHARE_RELAY_URL", "https://relay.invalid/api/tushare")
     monkeypatch.setattr("config.WECOM_WEBHOOK", "https://example.invalid/config-wecom")
     monkeypatch.setattr("config.GM_TOKEN", "cfg|172.16.0.9:7001")
     values = catalog.variable_values()
     assert values["TIINGO_TOKEN"] == "tiingo-from-config"
-    assert values["SXSC_TUSHARE_TOKEN"] == "sxsc-from-config"
+    assert values["TUSHARE_RELAY_URL"] == "https://relay.invalid/api/tushare"
     assert values["WECOM_WEBHOOK"] == "https://example.invalid/config-wecom"
     assert values["GM_TOKEN"] == "cfg"
     assert values["GM_HOST"] == "172.16.0.9"
@@ -729,7 +729,6 @@ def test_catalog_data_sources_are_providers() -> None:
         "tiingo",
         "akshare",
         "tushare",
-        "sxsc_tushare",
         "csv",
         "theta",
         "thetadata",

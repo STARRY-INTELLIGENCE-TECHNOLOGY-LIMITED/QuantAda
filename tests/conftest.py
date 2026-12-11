@@ -38,7 +38,7 @@ for _name in (
     "EODHD_API_TOKEN",
     "TIINGO_TOKEN",
     "TUSHARE_TOKEN",
-    "SXSC_TUSHARE_TOKEN",
+    "TUSHARE_RELAY_URL",
     "SEC_USER_AGENT",
     "OCC_ACTIONS_URL",
     "OCC_ACTIONS_PATH",
