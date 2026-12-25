@@ -12,4 +12,6 @@ CBOE 官方日频指数 CSV 由 `cboe` Provider 按代码读取，例如 `US.VIX
 
 Futu 历史 K 线配额不可用时，可用 `eodhd_theta_sec` 继续历史 Wheel 研究：EODHD 提供 US 股票 EOD 与声明日分红，ThetaData 提供期权历史链/报价，SEC 提供 filing-date V。先在 `requirements.txt` 解除可选 `eodhd` 行，再安装依赖，并通过环境变量 `EODHD_API_TOKEN` 注入令牌；EODHD 只支持股票/ETF 的日、周、月周期，不提供期权链或实时快照。完整契约见 [`docs/specs/contracts/eodhd_provider.md`](docs/specs/contracts/eodhd_provider.md)。
 
+需要 point-in-time 的美股历史筛选与日线时可用 `replayscreener`：`get_data` 读取 `/api/prices/{ticker}` 日线，`screen` 按显式 `as_of` 执行 Finviz 风格筛选，服务只使用该日期之前已公开的财报、指数成分与价格。地址与 Key 分别由 `REPLAY_SCREENER_URL`、`REPLAY_SCREENER_KEY` 提供，未配置 Key 时安全跳过。完整契约见 [`docs/specs/contracts/replay_screener_provider.md`](docs/specs/contracts/replay_screener_provider.md)。
+
 美国普通股点时基本面估值可选使用 `sec` 辅助源，例如 `--data_source=theta+futu,sec`：SEC Company Facts 提供已披露的 10-K/10-Q 现金流、资本支出和稀释股数，框架按 filing 日期重建 TTM FCFE 并计算 V，策略再按显式 `w_multiple` 计算 W。SEC 原始 JSON 与合并后的行情估值列均有缓存；估值超过 200 天会失效。使用前须在 `SEC_USER_AGENT` 中提供应用标识和真实联系邮箱；ETF、金融公司或基本面字段不足时没有该估值，不会自动用股票价格代理替代。

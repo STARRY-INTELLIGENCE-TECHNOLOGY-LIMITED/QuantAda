@@ -117,10 +117,12 @@ class BaseStrategy(ABC):
         level='INFO',
         key="rankings",
         score_digits=6,
+        notes=None,
     ):
         """
         推送策略侧排名快照。
         live 模式即时推送；backtest 模式只保留同 key 的最后一条，随回测结束统一 flush。
+        notes 为可选上下文行列表（如状态过滤的均线位置），按原样插在时间行之后。
         """
         if not self._print_plan_enabled():
             return False
@@ -130,6 +132,7 @@ class BaseStrategy(ABC):
             title=title,
             dt=dt,
             score_digits=score_digits,
+            notes=notes,
         )
         if getattr(self.broker, 'is_live', False):
             return runtime_notifications.push_plan(content, level=level)

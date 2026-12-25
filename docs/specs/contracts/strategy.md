@@ -70,6 +70,7 @@
 2. `ranked_candidates` 推荐传 `[(data, score), ...]`，其中 `data` 是当前 broker 管理的数据对象。
 3. 策略不得直接导入 `AlarmManager` 推送排名；通知分发通过 `common.runtime_notifications` 边界完成。
 4. `PRINT_PLAN=True` 时，live 模式即时推送排名；backtest 模式只保留最后一条排名快照并在回测结束时统一推送，回测结束时还会附带执行命令、交易归因和最终绩效摘要。
+5. `publish_rankings` 支持可选 `notes` 参数：字符串列表，按原样插入在时间行之后、排名行之前，用于推送市场状态说明（例如均线位置与距离）；需要极简分数行时可把候选分数传 `None`，只输出标的名称。
 
 ## 10. 期权标的池展开
 1. 股票/ETF 仍使用静态 `--symbols` 或 selector 一次输出的代码列表。

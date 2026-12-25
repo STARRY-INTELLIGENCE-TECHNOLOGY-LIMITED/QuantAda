@@ -19,6 +19,11 @@ THETADATA_TOKEN = 'your_token_here'
 # EOD Historical Data API 令牌；未配置时 Provider 会安全跳过。
 EODHD_API_TOKEN = os.getenv('EODHD_API_TOKEN', '').strip()
 
+# ReplayScreener 服务根地址与 API Key；未配置 Key 时 Provider 会安全跳过。
+# 地址可指向自建网关或线上服务，Provider 只在其后追加 /api/... 路径。
+REPLAY_SCREENER_URL = os.getenv('REPLAY_SCREENER_URL', 'https://staging.replayscreener.com').strip()
+REPLAY_SCREENER_KEY = os.getenv('REPLAY_SCREENER_KEY', '').strip()
+
 # SEC 公共数据接口要求 User-Agent 标明应用和可联系邮箱；未设置时跳过在线请求。
 SEC_USER_AGENT = os.getenv('SEC_USER_AGENT', 'QuantAda@starryint.hk').strip()
 

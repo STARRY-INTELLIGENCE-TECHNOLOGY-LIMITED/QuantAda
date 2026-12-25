@@ -526,6 +526,37 @@ def test_publish_rankings_defers_last_snapshot_in_backtest(monkeypatch):
     assert "AAPL.SMART `2.000000`" in deferred[0][0]
 
 
+def test_publish_rankings_renders_notes_and_none_score(monkeypatch):
+    """上下文行插入在时间行之后，score=None 只输出标的名称。"""
+    import strategies.base_strategy as strategy_module
+
+    pushed = []
+    monkeypatch.setattr(strategy_module.config, "PRINT_PLAN", True)
+    monkeypatch.setattr(
+        strategy_module.runtime_notifications,
+        "push_plan",
+        lambda content, level="INFO": pushed.append((content, level)) or True,
+    )
+
+    data = DummyData("SHSE.515450")
+    broker = DummyBroker(cash=1000.0, rebalance_cash=1000.0, datas=[data])
+    strategy = DummyStrategy(broker=broker, params={})
+
+    assert strategy.publish_rankings(
+        [(data, None)],
+        title="regime_defensive",
+        dt=datetime(2026, 12, 23, 14, 45),
+        notes=["- **基准**: 收盘 4.000，MA200 4.200，偏离 -4.76%"],
+    ) is True
+
+    content = pushed[0][0]
+    assert "### regime_defensive" in content
+    assert "**时间**" in content
+    assert content.index("**时间**") < content.index("**基准**") < content.index("1. SHSE.515450")
+    assert "0.000000" not in content
+    assert "### ranked_symbols" not in content
+
+
 def test_publish_rankings_respects_print_plan_switch(monkeypatch):
     import strategies.base_strategy as strategy_module
 

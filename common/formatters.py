@@ -70,11 +70,16 @@ def format_ranked_candidates_markdown(
     title="ranked_symbols",
     dt=None,
     score_digits=6,
+    notes=None,
 ):
     lines = [f"### {title}"]
     if dt is not None:
         dt_text = dt.isoformat() if hasattr(dt, "isoformat") else str(dt)
         lines.append(f"- **时间**: `{dt_text.replace('T00:00:00', '').replace(' 00:00:00', '')}`")
+    for note in notes or ():
+        text = str(note).strip()
+        if text:
+            lines.append(text)
 
     rows = list(ranked_candidates or [])
     if not rows:
